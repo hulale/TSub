@@ -7,7 +7,7 @@ import { decryptDeploymentConfig, encryptDeploymentConfig } from './deployment-c
 import { buildSubscriptionNodeCacheKey } from '../services/subscription-service.js';
 import { isDemoView, readDemoData } from './demo-data-handler.js';
 import { hasTrafficUsage, resolveEffectiveTrafficTotal } from './traffic-quota.js';
-import { createDeploymentRepository, DEPLOYMENTS_KEY, OPERATIONS_KEY } from '../services/deployment-repository.js';
+import { createDeploymentRepository, DEPLOYMENTS_KEY, OPERATIONS_KEY, nextDeploymentSortOrder } from '../services/deployment-repository.js';
 import { getPlatformCapabilities } from '../services/platform-capabilities.js';
 import { authorizeAgentCommand, ensureDeploymentAgent, listAgentState, pollAgent, queueAgentCommand, queueAgentConfigurationUpdate, reportAgentCommand, rotateDeploymentAgent } from '../services/agent-control-service.js';
 import { claimControllerTransfer, createControllerTransferClaim, validateTransferTarget } from '../services/controller-transfer-service.js';
@@ -2119,8 +2119,10 @@ export async function handleDeploymentsRequest(request, env, path) {
     const profileId = clonedDeployment && body.profileId !== undefined
       ? body.profileId
       : (body.profileId || defaults.deployment.profileId || '');
+    const sortOrder = nextDeploymentSortOrder(await readCollection(storage, DEPLOYMENTS_KEY));
     const deployment = {
       id: randomId('deploy'), schemaVersion: 2, configRevision: 1, name, nodeGroup: String(nodeGroup).trim().slice(0, 120),
+      ...(sortOrder === undefined ? {} : { sortOrder }),
       profileId: String(profileId).trim().slice(0, 160), configSummary: summarizeConfig(publicV2Config(config)), encryptedConfig,
       editorConfig: editorConfigFromDefaults(defaults, requestConfig),
       status: 'pending', nodeCount: 0, runtime: RUNTIME_MANIFEST, createdAt: timestamp, updatedAt: timestamp, lastSyncAt: null, lastError: ''
@@ -2167,6 +2169,11 @@ export async function handleDeploymentsRequest(request, env, path) {
     if (body.name !== undefined) deployment.name = String(body.name).trim().slice(0, 120) || deployment.name;
     if (body.nodeGroup !== undefined) deployment.nodeGroup = String(body.nodeGroup).trim().slice(0, 120);
     if (body.profileId !== undefined) deployment.profileId = String(body.profileId).trim().slice(0, 160);
+    if (body.sortOrder !== undefined) {
+      const sortOrder = body.sortOrder;
+      if (typeof sortOrder !== 'number' || !Number.isFinite(sortOrder) || Math.abs(sortOrder) > 1e9) return createErrorResponse('Invalid sortOrder', 400);
+      deployment.sortOrder = sortOrder;
+    }
     if (body.config) {
       try {
         const sourceConfig = await decryptDeploymentConfig(deployment.encryptedConfig, env);

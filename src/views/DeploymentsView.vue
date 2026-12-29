@@ -11,7 +11,7 @@ import {
 } from '../../shared/deployment-capabilities.js';
 import {
   checkDeploymentEdgePermissions, cleanupDeploymentCloudflareResources, createDeployment, createDeploymentCommand, createRemoteDeploymentCommand, deleteDeployment, getDeploymentDefaults, getDeploymentTemplate, provisionLocalExecutor, restoreDeploymentSource,
-  listDeploymentOperations, listDeployments, probeDeploymentEdge, resetDeploymentDefaults, saveDeploymentDefaults
+  listDeploymentOperations, listDeployments, probeDeploymentEdge, resetDeploymentDefaults, saveDeploymentDefaults, updateDeployment
 } from '../lib/deployments.js';
 import { useI18n } from '../i18n/index.js';
 import SecretInput from '../components/forms/SecretInput.vue';
@@ -97,6 +97,7 @@ const showPushHistoryModal = ref(false);
 const pushHistoryRecord = ref({});
 const systemDefaults = ref({});
 const deployments = ref([]);
+const reorderPending = ref(false);
 const operations = ref([]);
 const capabilities = ref({ mode: 'basic', features: { remoteCommands: false, heartbeats: false } });
 const selectedDeploymentId = ref('');
@@ -1201,6 +1202,42 @@ async function generateInstallCommand() {
   finally { loading.value = false; }
 }
 
+
+const movableDeployments = computed(() => deployments.value.filter(item => !item.demo && item.schemaVersion === 2));
+function canMoveDeployment(deployment, direction) {
+  const index = movableDeployments.value.findIndex(item => item.id === deployment.id);
+  const target = index + direction;
+  return index >= 0 && target >= 0 && target < movableDeployments.value.length;
+}
+async function moveDeployment(deployment, direction) {
+  if (reorderPending.value || !canMoveDeployment(deployment, direction)) return;
+  const movable = [...movableDeployments.value];
+  const index = movable.findIndex(item => item.id === deployment.id);
+  [movable[index], movable[index + direction]] = [movable[index + direction], movable[index]];
+  const snapshot = deployments.value.map(item => ({ ...item }));
+  const updates = [];
+  movable.forEach((item, position) => {
+    const sortOrder = (position + 1) * 10;
+    if (item.sortOrder !== sortOrder) updates.push({ id: item.id, sortOrder });
+    item.sortOrder = sortOrder;
+  });
+  const movableIds = new Set(movable.map(item => item.id));
+  deployments.value = [
+    ...deployments.value.filter(item => item.demo),
+    ...movable,
+    ...deployments.value.filter(item => !item.demo && !movableIds.has(item.id))
+  ];
+  reorderPending.value = true;
+  try {
+    await Promise.all(updates.map(update => updateDeployment(update.id, { sortOrder: update.sortOrder })));
+  } catch {
+    deployments.value = snapshot;
+    toast.showToast(t('deployments.errors.reorderFailed'), 'error');
+  } finally {
+    reorderPending.value = false;
+  }
+}
+
 async function refreshDeployments({ silent = false } = {}) {
   const requestId = ++deploymentRefreshRequest;
   if (!silent) loading.value = true;
@@ -1823,6 +1860,8 @@ onBeforeUnmount(() => {
             <p v-if="deployment.deployedAt && deployment.capabilities?.tuicCertificatePinStatus === 'missing'" data-testid="tuic-certificate-pin-warning" class="mt-2 rounded-md bg-amber-400/15 px-2 py-1.5 text-xs text-amber-700 dark:text-amber-200">{{ t('deployments.record.tuicCertificatePinMissing') }}</p>
           </div>
           <div class="flex flex-wrap gap-2 xl:justify-end">
+            <button v-if="!deployment.demo && deployment.schemaVersion === 2" data-testid="deployment-move-up" type="button" class="deploy-btn-neutral min-h-9 border px-3 text-xs disabled:opacity-40" :disabled="reorderPending || !canMoveDeployment(deployment, -1)" @click="moveDeployment(deployment, -1)">↑ {{ t('actions.moveUp') }}</button>
+            <button v-if="!deployment.demo && deployment.schemaVersion === 2" data-testid="deployment-move-down" type="button" class="deploy-btn-neutral min-h-9 border px-3 text-xs disabled:opacity-40" :disabled="reorderPending || !canMoveDeployment(deployment, 1)" @click="moveDeployment(deployment, 1)">↓ {{ t('actions.moveDown') }}</button>
             <button v-if="deployment.configSummary?.subscriptionServer?.pushEnabled" data-testid="deployment-push-history" type="button" class="min-h-9 border border-primary-200 bg-primary-50 px-3 text-xs font-medium text-primary-700 hover:bg-primary-100 dark:border-primary-500/30 dark:bg-primary-500/10 dark:text-primary-300" @click="openPushHistory(deployment)">{{ t('pushHistory.open') }}</button>
             <button v-if="!deployment.demo && deployment.subscriptionSourceDisabled" data-testid="restore-deployment-source" type="button" class="min-h-9 border border-emerald-200 bg-emerald-50 px-3 text-xs font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300" :disabled="loading" @click="restoreSubscriptionSource(deployment)">{{ t('deployments.restoreSource') }}</button>
             <button v-if="!deployment.demo" data-testid="deployment-update-config" type="button" class="deploy-btn-neutral min-h-9 border px-3 text-xs" :disabled="deployment.migrationRequired || deployment.status === 'offline' || loading" :title="deployment.status === 'offline' ? t('deployments.errors.offlineUseReinstall') : ''" @click="requestUpdateConfig(deployment, false, 'update')">{{ t('deployments.actions.plan') }}</button>

@@ -17,12 +17,59 @@ function rowsOf(result) {
   return Array.isArray(result?.results) ? result.results : Array.isArray(result?.rows) ? result.rows : [];
 }
 
+
+export const DEPLOYMENT_SORT_STEP = 10;
+
+function finiteSortOrder(item) {
+  const value = Number(item?.sortOrder);
+  return item?.sortOrder !== null && item?.sortOrder !== undefined && item?.sortOrder !== '' && Number.isFinite(value)
+    ? value
+    : null;
+}
+
+function deploymentCreatedTime(item) {
+  const time = Date.parse(item?.createdAt || item?.deployedAt || '');
+  return Number.isFinite(time) ? time : Number.POSITIVE_INFINITY;
+}
+
+/**
+ * Stable manual ordering for deployment records.
+ * Records with an explicit sortOrder come first (ascending); legacy records
+ * without one follow in creation-time order so heartbeats (which refresh
+ * updated_at) can never reshuffle the list.
+ */
+export function sortDeployments(items) {
+  return [...items].sort((left, right) => {
+    const leftOrder = finiteSortOrder(left);
+    const rightOrder = finiteSortOrder(right);
+    if (leftOrder !== null && rightOrder !== null && leftOrder !== rightOrder) return leftOrder - rightOrder;
+    if (leftOrder !== null && rightOrder === null) return -1;
+    if (leftOrder === null && rightOrder !== null) return 1;
+    const byCreated = deploymentCreatedTime(left) - deploymentCreatedTime(right);
+    if (byCreated) return byCreated;
+    return String(left?.id || '').localeCompare(String(right?.id || ''));
+  });
+}
+
+/**
+ * Sort order for a newly created deployment (appended last). While legacy
+ * records without sortOrder exist, leave it unset: an explicit value would
+ * jump ahead of them, whereas an unset record sorts last by creation time.
+ * The first manual move normalizes every record to an explicit sortOrder.
+ */
+export function nextDeploymentSortOrder(existing) {
+  const items = Array.isArray(existing) ? existing : [];
+  if (items.some(item => finiteSortOrder(item) === null)) return undefined;
+  const max = items.reduce((highest, item) => Math.max(highest, finiteSortOrder(item) ?? 0), 0);
+  return max + DEPLOYMENT_SORT_STEP;
+}
+
 class CollectionDeploymentRepository {
   constructor(storage) { this.storage = storage; this.rowLevel = false; }
 
   async listDeployments() {
     const value = await this.storage.get(DEPLOYMENTS_KEY);
-    return Array.isArray(value) ? value : [];
+    return sortDeployments(Array.isArray(value) ? value : []);
   }
 
   async getDeployment(id) {
@@ -32,8 +79,8 @@ class CollectionDeploymentRepository {
   async putDeployment(item) {
     const all = await this.listDeployments();
     const index = all.findIndex(candidate => candidate.id === item.id);
-    if (index >= 0) all[index] = item; else all.unshift(item);
-    await this.storage.put(DEPLOYMENTS_KEY, all.slice(0, MAX_DEPLOYMENTS));
+    if (index >= 0) all[index] = item; else all.push(item);
+    await this.storage.put(DEPLOYMENTS_KEY, sortDeployments(all).slice(0, MAX_DEPLOYMENTS));
     return item;
   }
 
@@ -72,8 +119,8 @@ class SqlDeploymentRepository {
   }
 
   async listDeployments() {
-    const result = await this.db.prepare('SELECT data FROM deployments ORDER BY updated_at DESC LIMIT ?').bind(MAX_DEPLOYMENTS).all();
-    return rowsOf(result).map(parseRow).filter(Boolean);
+    const result = await this.db.prepare('SELECT data FROM deployments ORDER BY created_at ASC LIMIT ?').bind(MAX_DEPLOYMENTS).all();
+    return sortDeployments(rowsOf(result).map(parseRow).filter(Boolean));
   }
 
   async getDeployment(id) {
